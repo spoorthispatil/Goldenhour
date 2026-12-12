@@ -10,6 +10,12 @@ import {
   recordLoginFailure,
 } from '../auth/rateLimit';
 import {
+  AccountError,
+  requestPasswordReset,
+  resetPassword,
+} from '../services/accountService';
+import { validateIdentifier, validateResetPassword } from '../validation/account';
+import {
   clearedSessionCookieOptions,
   sessionCookieOptions,
   signSession,
@@ -63,6 +69,24 @@ authRouter.post(
 
     clearLoginFailures(req);
 
+    if (user.approvalStatus === 'PENDING') {
+      res.status(403).json({
+        status: 'error',
+        code: 'ACCOUNT_PENDING',
+        message:
+          'This staff account is waiting for a dispatcher to approve the hospital. Try again after approval.',
+      });
+      return;
+    }
+    if (user.approvalStatus === 'REJECTED') {
+      res.status(403).json({
+        status: 'error',
+        code: 'ACCOUNT_REJECTED',
+        message: 'This staff account was rejected. Contact the operations admin.',
+      });
+      return;
+    }
+
     const token = signSession({
       sub: user.userId,
       username: user.username,
@@ -82,6 +106,10 @@ authRouter.post(
         hospitalName: user.hospital?.name ?? null,
         patientId: user.patientId,
         patientName: user.patient?.name ?? null,
+        fullName: user.fullName,
+        email: user.email,
+        emailVerified: Boolean(user.emailVerifiedAt),
+        approvalStatus: user.approvalStatus,
       },
       sessionExpiresInSeconds: env.sessionHours * 3600,
     });
@@ -97,3 +125,56 @@ authRouter.get('/me', requireAuth, (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.json({ user: req.authUser });
 });
+
+/** POST /api/auth/forgot-password - always returns the same accepted response. */
+authRouter.post(
+  '/forgot-password',
+  asyncHandler(async (req, res) => {
+    const validation = validateIdentifier(req.body);
+    if (!validation.ok) {
+      res.status(400).json({
+        status: 'error',
+        code: 'VALIDATION_ERROR',
+        message: 'Enter your username or email address.',
+        errors: validation.errors,
+      });
+      return;
+    }
+
+    const result = await requestPasswordReset(validation.value.identifier);
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(202).json(result);
+  }),
+);
+
+/** POST /api/auth/reset-password - consume a reset token and set a new password. */
+authRouter.post(
+  '/reset-password',
+  asyncHandler(async (req, res) => {
+    const validation = validateResetPassword(req.body);
+    if (!validation.ok) {
+      res.status(400).json({
+        status: 'error',
+        code: 'VALIDATION_ERROR',
+        message: 'The reset request needs correcting.',
+        errors: validation.errors,
+      });
+      return;
+    }
+
+    try {
+      const result = await resetPassword(validation.value.token, validation.value.newPassword);
+      res.json({ status: 'reset', ...result });
+    } catch (error) {
+      if (error instanceof AccountError) {
+        res.status(error.status).json({
+          status: 'error',
+          code: error.code,
+          message: error.message,
+        });
+        return;
+      }
+      throw error;
+    }
+  }),
+);

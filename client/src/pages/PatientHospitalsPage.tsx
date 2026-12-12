@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
+import { isAxiosError } from 'axios';
 import {
   AlertTriangle,
   BedDouble,
@@ -44,15 +45,21 @@ const STATUS_LABEL: Record<string, string> = {
 const SLOT_HOURS = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
 const LEAD_MINUTES = 15;
 
+/**
+ * Slots are displayed and validated in IST (UTC+05:30), so the instant is the
+ * same whichever timezone the browser is in. IST is always +05:30.
+ */
 function slotInstant(dateInput: string, hour: number): Date {
-  const [year, month, day] = dateInput.split('-').map(Number);
-  return new Date(year, month - 1, day, hour, 0, 0, 0);
+  return new Date(
+    `${dateInput}T${String(hour).padStart(2, '0')}:00:00+05:30`,
+  );
 }
 
 function toDateInput(date: Date): string {
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${date.getFullYear()}-${month}-${day}`;
+  const ist = new Date(date.getTime() + 330 * 60_000);
+  const month = String(ist.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(ist.getUTCDate()).padStart(2, '0');
+  return `${ist.getUTCFullYear()}-${month}-${day}`;
 }
 
 function defaultSlotDate(): string {
@@ -140,7 +147,12 @@ export function PatientHospitalsPage() {
       hospitals.refresh();
       prebookings.refresh();
     } catch (err) {
-      setFormError(describeApiError(err));
+      // Prefer the server's field message (e.g. "Time slots start on the hour.")
+      // over the generic "details need correcting" summary.
+      const detail = isAxiosError<{ errors?: { message?: string }[] }>(err)
+        ? err.response?.data?.errors?.[0]?.message
+        : undefined;
+      setFormError(detail ?? describeApiError(err));
     } finally {
       setSubmitting(false);
     }

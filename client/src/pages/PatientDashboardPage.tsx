@@ -13,8 +13,15 @@ import { PageHeader } from '../components/layout/PageHeader';
 import { Card, CardHeader, EmptyState, ErrorState, LoadingBlock } from '../components/ui/Card';
 import { RequestStatusChip, SeverityBadge } from '../components/ui/Badges';
 import { StatCard } from '../components/ui/StatCard';
+import { AmbulanceTrackingPanel } from '../components/tracking/AmbulanceTrackingPanel';
 import { usePolledResource } from '../lib/usePolledResource';
 import type { PatientOverview } from '../lib/types';
+
+const DECISION_LABEL: Record<string, string> = {
+  PENDING: 'Waiting for hospital acceptance',
+  ACCEPTED: 'Hospital accepted your call',
+  DECLINED: 'Hospital declined - dispatcher reassigning',
+};
 
 const PREBOOKING_LABEL: Record<string, string> = {
   PENDING: 'Awaiting hospital',
@@ -151,6 +158,55 @@ export function PatientDashboardPage() {
             })}
           </div>
 
+          {(() => {
+            const queuedCall = data.recentRequests.find(
+              (request) => request.status === 'QUEUED',
+            );
+            if (!queuedCall) return null;
+            return (
+              <div className="flex items-start gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-[12px] text-blue-800">
+                <BellRing size={15} className="mt-0.5 shrink-0" />
+                <span>
+                  <strong>{queuedCall.requestId}</strong> is waiting for a free ambulance.
+                  No vehicle or bed is available this minute, so the call keeps its place
+                  in the priority queue and is dispatched automatically the moment one is
+                  released. The live map appears here as soon as it is assigned.
+                </span>
+              </div>
+            );
+          })()}
+
+          {(() => {
+            const activeCall = data.recentRequests.find(
+              (request) => request.status === 'ASSIGNED',
+            );
+            if (!activeCall) return null;
+            return (
+              <div>
+                <div className="mb-2 flex flex-wrap items-center gap-2">
+                  <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.1em] text-ink-500">
+                    <Siren size={12} className="text-critical" /> Live ambulance for{' '}
+                    {activeCall.requestId}
+                  </p>
+                  {activeCall.hospitalDecision ? (
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide ${
+                        activeCall.hospitalDecision === 'ACCEPTED'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : activeCall.hospitalDecision === 'DECLINED'
+                            ? 'bg-red-50 text-red-700'
+                            : 'bg-amber-50 text-amber-700'
+                      }`}
+                    >
+                      {DECISION_LABEL[activeCall.hospitalDecision]}
+                    </span>
+                  ) : null}
+                </div>
+                <AmbulanceTrackingPanel requestId={activeCall.requestId} />
+              </div>
+            );
+          })()}
+
           <div className="grid gap-5 xl:grid-cols-[1.2fr_1fr]">
             <Card>
               <CardHeader
@@ -188,6 +244,11 @@ export function PatientDashboardPage() {
                         {request.hospitalName ? ` · ${request.hospitalName}` : ''}
                         {request.ambulanceRegNo ? ` · ${request.ambulanceRegNo}` : ''}
                       </p>
+                      {request.hospitalDecision ? (
+                        <p className="mt-0.5 text-[10.5px] font-semibold text-ink-500">
+                          {DECISION_LABEL[request.hospitalDecision]}
+                        </p>
+                      ) : null}
                     </li>
                   ))}
                 </ul>

@@ -1,17 +1,23 @@
 import {
   Activity,
   Ambulance,
+  BarChart3,
   BedDouble,
   BellRing,
   Building2,
   CalendarCheck,
+  Droplets,
   FileUp,
   ClipboardList,
+  FolderSearch,
   Gauge,
   Megaphone,
   PlusCircle,
+  Route,
+  ShieldCheck,
   Siren,
   SlidersHorizontal,
+  UserCircle,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -44,6 +50,19 @@ export const DISPATCHER_NAV: NavSection[] = [
       { label: 'Assignment desk', to: '/dispatcher/assignments', icon: ClipboardList },
     ],
   },
+  {
+    title: 'Casework',
+    items: [
+      { label: 'Case management', to: '/dispatcher/cases', icon: FolderSearch },
+      { label: 'Routing & ETA', to: '/dispatcher/routing', icon: Route },
+      { label: 'Driver report', to: '/dispatcher/reports/drivers', icon: BarChart3 },
+      { label: 'Staff approvals', to: '/dispatcher/approvals', icon: ShieldCheck },
+    ],
+  },
+  {
+    title: 'Account',
+    items: [{ label: 'My account', to: '/account', icon: UserCircle }],
+  },
 ];
 
 export const HOSPITAL_NAV: NavSection[] = [
@@ -61,7 +80,12 @@ export const HOSPITAL_NAV: NavSection[] = [
     items: [
       { label: 'Pre-bookings', to: '/hospital/prebookings', icon: CalendarCheck },
       { label: 'Donation campaigns', to: '/hospital/campaigns', icon: Megaphone },
+      { label: 'Blood bank & shortage', to: '/hospital/blood', icon: Droplets },
     ],
+  },
+  {
+    title: 'Account',
+    items: [{ label: 'My account', to: '/account', icon: UserCircle }],
   },
 ];
 
@@ -74,5 +98,9 @@ export const PATIENT_NAV: NavSection[] = [
       { label: 'Hospitals', to: '/patient/hospitals', icon: Building2 },
       { label: 'Notifications', to: '/patient/notifications', icon: BellRing },
     ],
+  },
+  {
+    title: 'Account',
+    items: [{ label: 'My account', to: '/account', icon: UserCircle }],
   },
 ];

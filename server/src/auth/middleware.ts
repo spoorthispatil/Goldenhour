@@ -61,6 +61,10 @@ export const requireAuth = asyncHandler(
       hospitalName: user.hospital?.name ?? null,
       patientId: user.patientId,
       patientName: user.patient?.name ?? null,
+      fullName: user.fullName,
+      email: user.email,
+      emailVerified: Boolean(user.emailVerifiedAt),
+      approvalStatus: user.approvalStatus,
     };
 
     next();

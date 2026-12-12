@@ -30,8 +30,8 @@ export function AppShell({
           {children}
         </main>
         <footer className="mx-auto w-full max-w-[1400px] px-4 pb-8 text-[11.5px] text-ink-400 sm:px-6 xl:px-8">
-          GoldenHour - simulation project. Not a live emergency dispatch
-          service.
+          GoldenHour - academic simulation for BCA mini project evaluation. Not a
+          live emergency dispatch service.
         </footer>
       </div>
     </div>

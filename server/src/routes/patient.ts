@@ -20,7 +20,9 @@ import {
   removePushSubscription,
   savePushSubscription,
 } from '../services/notificationService';
+import { autoDispatchRequest } from '../services/autoDispatchService';
 import { vapidPublicKey } from '../notifications/providers';
+import { emitRealtime } from '../realtime/realtime';
 import {
   cancelPrebooking,
   createPrebooking,
@@ -120,10 +122,25 @@ patientRouter.post(
         patientId,
         validation.value,
       );
+      // Fan out to every signed-in console immediately: dispatchers see the
+      // new ranked call and hospital dashboards see it waiting for dispatch.
+      emitRealtime({
+        entity: 'emergency',
+        action: 'created',
+        requestId: created.requestId,
+        severity: created.severity,
+      });
+
+      // No dispatcher needed: the nearest free ambulance and the best hospital
+      // with a free bed are reserved immediately, or the call waits in queue.
+      const dispatch = await autoDispatchRequest(created.requestId, {
+        actor: { userId: req.authUser!.userId, name: 'Auto dispatch' },
+      });
       res.status(201).json({
         status: 'created',
-        message: created.message,
+        message: dispatch.message,
         request: created,
+        dispatch,
       });
     } catch (error) {
       if (sendError(res, error)) return;

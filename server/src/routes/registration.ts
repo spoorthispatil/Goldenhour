@@ -51,11 +51,13 @@ registrationRouter.post(
 
     try {
       const user = await registerHospital(validation.value);
-      sendRegistered(
-        res,
+      // No session yet: a dispatcher must approve the first staff account.
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(201).json({
+        status: 'pending_approval',
+        message: `${user.hospitalName} is registered. A dispatcher must approve this staff account before you can sign in.`,
         user,
-        `${user.hospitalName} is registered. Add your beds and stock to start matching.`,
-      );
+      });
     } catch (error) {
       if (error instanceof RegistrationError) {
         res.status(error.status).json({

@@ -13,7 +13,7 @@ export interface SessionPayload {
 
 const ISSUER = 'goldenhour';
 
-/** Sessions last eight hours. */
+/** Sessions last eight hours, as required by Gate 1. */
 export const SESSION_SECONDS = env.sessionHours * 60 * 60;
 
 export function signSession(payload: SessionPayload): string {

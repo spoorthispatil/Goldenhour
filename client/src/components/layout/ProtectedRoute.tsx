@@ -19,7 +19,7 @@ export function ProtectedRoute({
   role,
   children,
 }: {
-  role: UserRole;
+  role?: UserRole;
   children: ReactNode;
 }) {
   const { user, loading } = useAuth();
@@ -32,7 +32,7 @@ export function ProtectedRoute({
     return <Navigate to={`/login?next=${next}`} replace />;
   }
 
-  if (user.role !== role) {
+  if (role && user.role !== role) {
     // Signed in, but this area belongs to another role.
     return <Navigate to={homeFor(user.role)} replace />;
   }

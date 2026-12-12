@@ -13,7 +13,7 @@ interface PolledResource<T> {
 /**
  * Fetches a resource, refreshes it immediately when Socket.IO reports a change,
  * and keeps a slow poll as a fallback when the socket is not available.
- * The dispatcher dashboard refreshes automatically.
+ * Gate 1 / FR-15 requires the dispatcher dashboard to refresh automatically.
  */
 export function usePolledResource<T>(
   path: string,

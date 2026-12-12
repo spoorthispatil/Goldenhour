@@ -1,5 +1,6 @@
 import { Route, Routes } from 'react-router-dom';
 import { NotFoundPage } from './pages/LandingPage';
+import { OfferLinkPage } from './pages/OfferLinkPage';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
@@ -15,10 +16,17 @@ import { AssignmentDeskPage } from './pages/AssignmentDeskPage';
 import { HospitalDashboardPage } from './pages/HospitalDashboardPage';
 import { HospitalPrebookingsPage } from './pages/HospitalPrebookingsPage';
 import { HospitalCampaignsPage } from './pages/HospitalCampaignsPage';
+import { HospitalBloodBankPage } from './pages/HospitalBloodBankPage';
 import { PatientDashboardPage } from './pages/PatientDashboardPage';
 import { PatientAmbulancePage } from './pages/PatientAmbulancePage';
 import { PatientHospitalsPage } from './pages/PatientHospitalsPage';
 import { PatientNotificationsPage } from './pages/PatientNotificationsPage';
+import { CasesPage } from './pages/CasesPage';
+import { RoutingPage } from './pages/RoutingPage';
+import { DriverReportPage } from './pages/DriverReportPage';
+import { ApprovalsPage } from './pages/ApprovalsPage';
+import { AccountPage } from './pages/AccountPage';
+import { ForgotPasswordPage, ResetPasswordPage } from './pages/PasswordPages';
 import { AuthProvider } from './lib/auth';
 import {
   ForbiddenPage,
@@ -30,8 +38,11 @@ export default function App() {
     <AuthProvider>
       <Routes>
         <Route path="/" element={<LandingPage />} />
+        <Route path="/hospital/offer/:token" element={<OfferLinkPage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
+        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route
           path="/dispatcher"
           element={
@@ -89,6 +100,46 @@ export default function App() {
           }
         />
         <Route
+          path="/dispatcher/cases"
+          element={
+            <ProtectedRoute role="DISPATCHER">
+              <CasesPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/dispatcher/reports/drivers"
+          element={
+            <ProtectedRoute role="DISPATCHER">
+              <DriverReportPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/dispatcher/routing"
+          element={
+            <ProtectedRoute role="DISPATCHER">
+              <RoutingPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/dispatcher/approvals"
+          element={
+            <ProtectedRoute role="DISPATCHER">
+              <ApprovalsPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/account"
+          element={
+            <ProtectedRoute>
+              <AccountPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
           path="/hospital"
           element={
             <ProtectedRoute role="HOSPITAL">
@@ -125,6 +176,14 @@ export default function App() {
           element={
             <ProtectedRoute role="HOSPITAL">
               <HospitalCampaignsPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/hospital/blood"
+          element={
+            <ProtectedRoute role="HOSPITAL">
+              <HospitalBloodBankPage />
             </ProtectedRoute>
           }
         />

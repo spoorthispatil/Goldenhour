@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Brand } from '../components/layout/Brand';
+import { DeviceLocationButton } from '../components/ui/DeviceLocationButton';
+import { useDeviceLocation } from '../lib/useDeviceLocation';
 import { api, describeApiError } from '../lib/api';
 import { homeFor, useAuth } from '../lib/auth';
 import type { BloodGroup } from '../lib/types';
@@ -52,6 +54,17 @@ export function RegisterPage() {
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [pendingMessage, setPendingMessage] = useState<string | null>(null);
+
+  // Hospital coordinates are the site's own location, so ask for the device
+  // position when the hospital form is showing.
+  const hospitalLocation = useDeviceLocation(
+    (nextLat, nextLon) => {
+      setLat(nextLat);
+      setLon(nextLon);
+    },
+    { auto: mode === 'HOSPITAL' },
+  );
 
   const validate = (): boolean => {
     const messages: string[] = [];
@@ -104,7 +117,7 @@ export function RegisterPage() {
     setSubmitting(true);
     try {
       if (mode === 'HOSPITAL') {
-        await api.post('/auth/register/hospital', {
+        const response = await api.post<{ message: string }>('/auth/register/hospital', {
           hospitalName: hospitalName.trim(),
           lat: Number(lat),
           lon: Number(lon),
@@ -112,6 +125,9 @@ export function RegisterPage() {
           username: username.trim(),
           password,
         });
+        // Staff accounts need a dispatcher's approval before they can sign in.
+        setPendingMessage(response.data.message);
+        return;
       } else if (mode === 'PATIENT') {
         await api.post('/auth/register/patient', {
           name: name.trim(),
@@ -130,10 +146,7 @@ export function RegisterPage() {
         });
       }
       const user = await login(username.trim(), password);
-      navigate(
-        mode === 'HOSPITAL' ? '/hospital/resources' : homeFor(user.role),
-        { replace: true },
-      );
+      navigate(homeFor(user.role), { replace: true });
     } catch (err) {
       setError(describeApiError(err));
     } finally {
@@ -153,6 +166,21 @@ export function RegisterPage() {
 
         <div className="rounded-2xl border border-ink-200 bg-white p-6 shadow-sm sm:p-8">
           <Brand subtitle="Create an account" />
+
+          {pendingMessage ? (
+            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-[12px] leading-relaxed text-amber-800">
+              <p className="flex gap-2">
+                <Building2 size={15} className="mt-0.5 shrink-0" />
+                <span>{pendingMessage}</span>
+              </p>
+              <Link
+                to="/login?role=hospital"
+                className="mt-2 inline-flex items-center gap-1.5 text-[12px] font-semibold text-brand-700 hover:text-brand-800"
+              >
+                Go to hospital sign in <ArrowRight size={13} />
+              </Link>
+            </div>
+          ) : null}
           <h1 className="mt-5 text-[24px] font-bold tracking-tight text-ink-900">
             {mode === 'PATIENT' ? 'Create your patient account' : 'Register your organisation'}
           </h1>
@@ -348,7 +376,10 @@ export function RegisterPage() {
                         className="input !pl-9"
                         inputMode="decimal"
                         value={lat}
-                        onChange={(event) => setLat(event.target.value)}
+                        onChange={(event) => {
+                          setLat(event.target.value);
+                          hospitalLocation.clear();
+                        }}
                         placeholder="15.3647"
                       />
                     </div>
@@ -362,11 +393,19 @@ export function RegisterPage() {
                       className="input"
                       inputMode="decimal"
                       value={lon}
-                      onChange={(event) => setLon(event.target.value)}
+                      onChange={(event) => {
+                        setLon(event.target.value);
+                        hospitalLocation.clear();
+                      }}
                       placeholder="75.1240"
                     />
                   </div>
                 </div>
+                <DeviceLocationButton
+                  location={hospitalLocation}
+                  label="Use the hospital's location"
+                  hint="Filled automatically if you allow location access."
+                />
                 <p className="text-[11px] text-ink-400">
                   Coordinates place the hospital in the distance calculation. Use the
                   hospital's actual location.

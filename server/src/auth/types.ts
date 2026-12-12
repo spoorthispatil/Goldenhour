@@ -8,6 +8,10 @@ export interface AuthUser {
   hospitalName: string | null;
   patientId: string | null;
   patientName: string | null;
+  fullName: string | null;
+  email: string | null;
+  emailVerified: boolean;
+  approvalStatus: string;
 }
 
 declare global {
