@@ -10,7 +10,7 @@ import {
 } from './priorityQueue';
 
 /**
- * The dispatcher priority queue. Only QUEUED calls are ranked; calls
+ * Gate 1: the dispatcher priority queue. Only QUEUED calls are ranked; calls
  * already ASSIGNED are listed separately so the rank of a waiting call is not
  * inflated by cases that already have an ambulance.
  */

@@ -2,7 +2,7 @@ import { areaLabel } from '../utils/areas';
 import { haversineKm } from '../utils/geo';
 
 /**
- * Hospital readiness score, out of 100:
+ * Gate 1 hospital readiness score, out of 100:
  *   blood 40 + medicine 40 + nearness 20
  *
  * A component that the emergency does not require is awarded in full, because

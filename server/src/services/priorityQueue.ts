@@ -1,7 +1,7 @@
 import { SEVERITY_WEIGHT, type Severity } from '../types';
 
 /**
- * Severity ranking, implemented once and shared by every screen.
+ * Gate 1 severity ranking, implemented once and shared by every screen.
  *
  * Rule: severity first, waiting time as the tie-break.
  *   priorityScore = severityWeight * 1000 + min(waitingMinutes, 999)

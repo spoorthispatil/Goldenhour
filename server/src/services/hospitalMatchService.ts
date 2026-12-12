@@ -55,7 +55,7 @@ export type HospitalMatchOutcome =
   | { ok: false; reason: 'NOT_FOUND' | 'CLOSED' };
 
 /**
- * Hospital matching: every hospital with a free bed is scored for this
+ * Gate 1 hospital matching: every hospital with a free bed is scored for this
  * emergency, then ranked. Hospitals without a free bed are returned separately
  * with the reason, so the exclusion is visible rather than silent.
  */

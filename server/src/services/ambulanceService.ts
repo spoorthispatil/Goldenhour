@@ -1,9 +1,19 @@
 import { randomInt } from 'node:crypto';
 import { AmbulanceStatus, Prisma, RequestStatus } from '@prisma/client';
 import { prisma } from '../db/prisma';
-import { AVERAGE_SPEED_KMH, etaMinutes, haversineKm } from '../utils/geo';
+import { AVERAGE_SPEED_KMH, haversineKm } from '../utils/geo';
+import { mapWithConcurrency } from '../utils/concurrency';
 import type { ValidatedAmbulanceSearch } from '../validation/ambulanceSearch';
+import type { FleetUpdateInput } from '../validation/fleet';
 import { areaLabel } from './dashboardService';
+import { estimateRoute, type RouteEstimate } from './routingService';
+
+export interface CrewDetails {
+  driverName: string | null;
+  driverPhone: string | null;
+  paramedicName: string | null;
+  paramedicPhone: string | null;
+}
 
 export interface AmbulanceCandidate {
   ambulanceId: string;
@@ -13,6 +23,9 @@ export interface AmbulanceCandidate {
   distanceKm: number;
   etaMinutes: number;
   isNearest: boolean;
+  routing: RouteEstimate;
+  crew: CrewDetails;
+  lastLocationAt: string | null;
 }
 
 export interface AmbulanceSearchPayload {
@@ -30,12 +43,14 @@ export interface AmbulanceSearchPayload {
     medicineNeeded: string | null;
   } | null;
   search: {
-    method: 'haversine';
+    method: 'road' | 'haversine' | 'mixed';
     speedKmh: number;
     limit: number;
     eligible: number;
     totalFleet: number;
-    excluded: { BUSY: number; OFFLINE: number };
+    excluded: { BUSY: number; OFFLINE: number; INACTIVE: number };
+    routingProvider: string;
+    trafficConfigured: boolean;
   };
   ambulances: AmbulanceCandidate[];
 }
@@ -60,6 +75,10 @@ export interface CreateAmbulanceInput {
   lat: number;
   lon: number;
   status?: AmbulanceStatus;
+  driverName?: string | null;
+  driverPhone?: string | null;
+  paramedicName?: string | null;
+  paramedicPhone?: string | null;
 }
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -69,7 +88,21 @@ const code = (length: number): string =>
     () => CODE_ALPHABET[randomInt(0, CODE_ALPHABET.length)],
   ).join('');
 
-/** Registers a vehicle in the fleet; no sample fleet is seeded. */
+function crewOf(row: {
+  driverName: string | null;
+  driverPhone: string | null;
+  paramedicName: string | null;
+  paramedicPhone: string | null;
+}): CrewDetails {
+  return {
+    driverName: row.driverName,
+    driverPhone: row.driverPhone,
+    paramedicName: row.paramedicName,
+    paramedicPhone: row.paramedicPhone,
+  };
+}
+
+/** Registers a vehicle in the fleet; no demo fleet is seeded. */
 export async function createAmbulance(input: CreateAmbulanceInput) {
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const ambulanceId = `AMB-${code(6)}`;
@@ -81,18 +114,14 @@ export async function createAmbulance(input: CreateAmbulanceInput) {
           lat: input.lat,
           lon: input.lon,
           status: input.status ?? AmbulanceStatus.AVAILABLE,
+          driverName: input.driverName ?? null,
+          driverPhone: input.driverPhone ?? null,
+          paramedicName: input.paramedicName ?? null,
+          paramedicPhone: input.paramedicPhone ?? null,
+          locationUpdatedAt: new Date(),
         },
       });
-      return {
-        ambulanceId: row.ambulanceId,
-        regNo: row.regNo,
-        status: row.status,
-        location: {
-          lat: row.lat,
-          lon: row.lon,
-          label: areaLabel(row.lat, row.lon),
-        },
-      };
+      return serializeAmbulance(row, null);
     } catch (error) {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -117,32 +146,177 @@ export async function createAmbulance(input: CreateAmbulanceInput) {
   );
 }
 
-export async function listFleet() {
-  const rows = await prisma.ambulance.findMany({ orderBy: { regNo: 'asc' } });
-  return rows.map((row) => ({
+function serializeAmbulance(
+  row: {
+    ambulanceId: string;
+    regNo: string;
+    lat: number;
+    lon: number;
+    status: AmbulanceStatus;
+    active: boolean;
+    driverName: string | null;
+    driverPhone: string | null;
+    paramedicName: string | null;
+    paramedicPhone: string | null;
+    locationUpdatedAt: Date | null;
+  },
+  openCase: { assignmentId: string; requestId: string } | null,
+) {
+  return {
     ambulanceId: row.ambulanceId,
     regNo: row.regNo,
     status: row.status,
+    active: row.active,
     location: {
       lat: row.lat,
       lon: row.lon,
       label: areaLabel(row.lat, row.lon),
     },
-  }));
+    lastLocationAt: row.locationUpdatedAt?.toISOString() ?? null,
+    crew: crewOf(row),
+    openCase,
+  };
 }
 
-const countFor = (
+export async function listFleet() {
+  const rows = await prisma.ambulance.findMany({
+    orderBy: [{ active: 'desc' }, { regNo: 'asc' }],
+    include: {
+      assignments: {
+        where: { closedAt: null },
+        select: { assignmentId: true, requestId: true },
+        take: 1,
+      },
+    },
+  });
+
+  return rows.map((row) =>
+    serializeAmbulance(row, row.assignments[0] ?? null),
+  );
+}
+
+/**
+ * Edits one vehicle. A vehicle with an open case cannot be deactivated or set
+ * OFFLINE, because the assignment still needs it; the case must be reassigned
+ * or closed first. Reactivating a vehicle makes it AVAILABLE again.
+ */
+export async function updateAmbulance(
+  ambulanceId: string,
+  input: FleetUpdateInput,
+) {
+  const current = await prisma.ambulance.findUnique({
+    where: { ambulanceId },
+    include: {
+      assignments: {
+        where: { closedAt: null },
+        select: { assignmentId: true, requestId: true },
+        take: 1,
+      },
+    },
+  });
+  if (!current) {
+    throw new AmbulanceError(
+      'AMBULANCE_NOT_FOUND',
+      404,
+      `No ambulance exists with id ${ambulanceId}.`,
+    );
+  }
+
+  const openCase = current.assignments[0] ?? null;
+  if (openCase && (input.active === false || input.status === AmbulanceStatus.OFFLINE)) {
+    throw new AmbulanceError(
+      'AMBULANCE_ON_CASE',
+      409,
+      `Ambulance ${current.regNo} is assigned to ${openCase.requestId}. Reassign or close that case before deactivating it.`,
+    );
+  }
+
+  const data: Prisma.AmbulanceUpdateInput = {};
+  if (input.regNo !== undefined) data.regNo = input.regNo;
+  if (input.lat !== undefined && input.lon !== undefined) {
+    data.lat = input.lat;
+    data.lon = input.lon;
+    data.locationUpdatedAt = new Date();
+  }
+  if (input.driverName !== undefined) data.driverName = input.driverName;
+  if (input.driverPhone !== undefined) data.driverPhone = input.driverPhone;
+  if (input.paramedicName !== undefined) data.paramedicName = input.paramedicName;
+  if (input.paramedicPhone !== undefined) data.paramedicPhone = input.paramedicPhone;
+
+  if (input.active === false) {
+    data.active = false;
+    data.status = AmbulanceStatus.OFFLINE;
+  } else if (input.active === true) {
+    data.active = true;
+    if (!current.active && input.status === undefined) {
+      data.status = AmbulanceStatus.AVAILABLE;
+    }
+  }
+  if (input.status !== undefined) data.status = input.status;
+
+  try {
+    const updated = await prisma.ambulance.update({
+      where: { ambulanceId },
+      data,
+    });
+    return serializeAmbulance(updated, openCase);
+  } catch (error) {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === 'P2002'
+    ) {
+      throw new AmbulanceError(
+        'REG_NO_TAKEN',
+        409,
+        `Ambulance ${input.regNo} is already in the fleet.`,
+      );
+    }
+    throw error;
+  }
+}
+
+/** Live GPS ping from the crew device. Updates coordinates and the timestamp. */
+export async function updateAmbulanceLocation(
+  ambulanceId: string,
+  lat: number,
+  lon: number,
+) {
+  const existing = await prisma.ambulance.findUnique({
+    where: { ambulanceId },
+    select: { ambulanceId: true },
+  });
+  if (!existing) {
+    throw new AmbulanceError(
+      'AMBULANCE_NOT_FOUND',
+      404,
+      `No ambulance exists with id ${ambulanceId}.`,
+    );
+  }
+
+  const row = await prisma.ambulance.update({
+    where: { ambulanceId },
+    data: { lat, lon, locationUpdatedAt: new Date() },
+    include: {
+      assignments: {
+        where: { closedAt: null },
+        select: { assignmentId: true, requestId: true },
+        take: 1,
+      },
+    },
+  });
+  return serializeAmbulance(row, row.assignments[0] ?? null);
+}
+
+const sum = (
   groups: { status: AmbulanceStatus; _count: { _all: number } }[],
   status: AmbulanceStatus,
 ): number => groups.find((group) => group.status === status)?._count._all ?? 0;
 
 /**
- * Ambulance search: straight-line Haversine distance from
- * the emergency to every AVAILABLE ambulance, nearest first, with an ETA.
- *
- * BUSY and OFFLINE vehicles are never candidates - the eligibility filter runs
- * in the database (`WHERE status = 'AVAILABLE'`), and the excluded counts are
- * returned so the dispatcher can see that the filter is real.
+ * Nearest AVAILABLE, active ambulances to the emergency. Straight-line
+ * distance decides the shortlist and its order; the shortlisted vehicles are
+ * then routed by road (TomTom with traffic when configured, otherwise OSRM)
+ * so the distance and ETA shown to the dispatcher are road-based.
  */
 export async function searchNearbyAmbulances(
   input: ValidatedAmbulanceSearch,
@@ -176,41 +350,60 @@ export async function searchNearbyAmbulances(
     };
   }
 
-  const [available, statusGroups] = await Promise.all([
+  const [available, statusGroups, inactiveCount] = await Promise.all([
     prisma.ambulance.findMany({
-      where: { status: AmbulanceStatus.AVAILABLE },
+      where: { status: AmbulanceStatus.AVAILABLE, active: true },
       orderBy: { regNo: 'asc' },
     }),
-    prisma.ambulance.groupBy({ by: ['status'], _count: { _all: true } }),
+    prisma.ambulance.groupBy({
+      by: ['status'],
+      where: { active: true },
+      _count: { _all: true },
+    }),
+    prisma.ambulance.count({ where: { active: false } }),
   ]);
 
-  const candidates: AmbulanceCandidate[] = available
+  const shortlist = available
     .map((row) => {
       const distanceKm = haversineKm(origin, { lat: row.lat, lon: row.lon });
-      return {
-        ambulanceId: row.ambulanceId,
-        regNo: row.regNo,
-        status: row.status,
-        location: {
-          lat: row.lat,
-          lon: row.lon,
-          label: areaLabel(row.lat, row.lon),
-        },
-        distanceKm,
-        etaMinutes: etaMinutes(distanceKm),
-        isNearest: false,
-      };
+      return { row, straightLineKm: distanceKm };
     })
-    // Equal distances fall back to the registration number, so the order is
-    // deterministic across repeated searches.
     .sort(
-      (a, b) => a.distanceKm - b.distanceKm || a.regNo.localeCompare(b.regNo),
+      (a, b) =>
+        a.straightLineKm - b.straightLineKm ||
+        a.row.regNo.localeCompare(b.row.regNo),
     )
-    .slice(0, input.limit)
-    .map((candidate, index) => ({ ...candidate, isNearest: index === 0 }));
+    .slice(0, input.limit);
 
-  const busy = countFor(statusGroups, AmbulanceStatus.BUSY);
-  const offline = countFor(statusGroups, AmbulanceStatus.OFFLINE);
+  const candidates = await mapWithConcurrency(shortlist, 4, async (entry, index) => {
+    const estimate = await estimateRoute(origin, {
+      lat: entry.row.lat,
+      lon: entry.row.lon,
+    });
+    return {
+      ambulanceId: entry.row.ambulanceId,
+      regNo: entry.row.regNo,
+      status: entry.row.status,
+      location: {
+        lat: entry.row.lat,
+        lon: entry.row.lon,
+        label: areaLabel(entry.row.lat, entry.row.lon),
+      },
+      distanceKm: estimate.distanceKm,
+      etaMinutes: estimate.etaMinutes,
+      isNearest: index === 0,
+      routing: estimate,
+      crew: crewOf(entry.row),
+      lastLocationAt: entry.row.locationUpdatedAt?.toISOString() ?? null,
+    } satisfies AmbulanceCandidate;
+  });
+
+  const roadCount = candidates.filter((row) => row.routing.source !== 'straight-line').length;
+  const method =
+    roadCount === 0 ? 'haversine' : roadCount === candidates.length ? 'road' : 'mixed';
+
+  const busy = sum(statusGroups, AmbulanceStatus.BUSY);
+  const offline = sum(statusGroups, AmbulanceStatus.OFFLINE);
 
   return {
     ok: true,
@@ -219,12 +412,19 @@ export async function searchNearbyAmbulances(
       origin: { ...origin, label: areaLabel(origin.lat, origin.lon) },
       request,
       search: {
-        method: 'haversine',
+        method,
         speedKmh: AVERAGE_SPEED_KMH,
         limit: input.limit,
         eligible: available.length,
         totalFleet: available.length + busy + offline,
-        excluded: { BUSY: busy, OFFLINE: offline },
+        excluded: { BUSY: busy, OFFLINE: offline, INACTIVE: inactiveCount },
+        routingProvider:
+          candidates[0]?.routing.source === 'tomtom'
+            ? 'tomtom'
+            : candidates[0]?.routing.source === 'osrm'
+              ? 'osrm'
+              : 'straight-line',
+        trafficConfigured: candidates.some((row) => row.routing.traffic.available),
       },
       ambulances: candidates,
     },

@@ -9,7 +9,7 @@ const toRadians = (degrees: number): number => (degrees * Math.PI) / 180;
 
 /**
  * Great-circle (straight-line) distance in kilometres.
- * Locations are stored as coordinates and compared by straight-line distance,
+ * Gate 1 / FR-10 specifies stored coordinates and straight-line distance,
  * so the Haversine formula is the authoritative calculation.
  */
 export function haversineKm(from: Coordinates, to: Coordinates): number {

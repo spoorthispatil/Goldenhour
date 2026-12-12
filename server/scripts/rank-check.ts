@@ -41,7 +41,7 @@ const checks: [string, boolean][] = [
   ['waiting cap prevents a LOW overtaking a HIGH', priorityScore('LOW', minutesAgo(2000), now) < priorityScore('HIGH', minutesAgo(5), now)],
   ['capped waiting still orders longest-first inside a severity', priorityScore('LOW', minutesAgo(2000), now) > priorityScore('LOW', minutesAgo(600), now)],
   ['closed cases are excluded', !order.includes('CLOSED-CRIT')],
-  ['order is deterministic', JSON.stringify(order) === JSON.stringify(expected)],
+  ['order is else deterministic', JSON.stringify(order) === JSON.stringify(expected)],
   ['score formula holds', ranked[0]?.priorityScore === 4000],
   ['ranks are 1..n', ranked.every((entry, index) => entry.rank === index + 1)],
 ];
