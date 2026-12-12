@@ -1,6 +1,6 @@
-// GoldenHour - relational schema
-// PostgreSQL + Prisma. Table names are lower_snake_case, which is the
-// PostgreSQL convention.
+// GoldenHour - Gate 2 relational schema (eight core tables)
+// PostgreSQL + Prisma. Column names follow Gate 2 exactly; table names are
+// lower_snake_case, which is the PostgreSQL convention.
 //
 // Constraints that Prisma cannot express (CHECK rules, the partial unique index
 // that stops an ambulance holding two open assignments) are added in the
@@ -21,6 +21,49 @@ enum UserRole {
   PATIENT
 }
 
+/// New hospital staff accounts wait for a dispatcher (operations admin) to
+/// approve them before they can sign in.
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum AuthTokenPurpose {
+  PASSWORD_RESET
+  EMAIL_VERIFICATION
+}
+
+/// Clinical result recorded when a case is closed.
+enum CaseOutcome {
+  TREATED_DISCHARGED
+  ADMITTED
+  TRANSFERRED
+  DECEASED
+  CANCELLED
+}
+
+enum CaseEventType {
+  CREATED
+  ASSIGNED
+  HOSPITAL_ACCEPTED
+  HOSPITAL_DECLINED
+  REASSIGNED
+  PICKED_UP
+  CLOSED
+  REOPENED
+  OUTCOME_RECORDED
+}
+
+/// A dispatcher assignment is offered to the receiving hospital. The hospital
+/// accepts the patient or declines the offer, which returns the call to the
+/// dispatcher queue and releases the reserved ambulance and bed.
+enum HospitalDecision {
+  PENDING
+  ACCEPTED
+  DECLINED
+}
+
 /// Declared in priority order: PostgreSQL compares enums by declaration order,
 /// so ORDER BY severity ASC puts CRITICAL before HIGH, MEDIUM and LOW.
 enum Severity {
@@ -34,6 +77,27 @@ enum RequestStatus {
   QUEUED
   ASSIGNED
   CLOSED
+}
+
+/// Clinical bed categories. GENERAL covers ordinary ward beds; the others let
+/// hospitals track critical-care and specialty capacity separately.
+enum BedType {
+  GENERAL
+  ICU
+  EMERGENCY
+  PEDIATRIC
+  MATERNITY
+  ISOLATION
+}
+
+/// Why a bed count changed. RESERVED/RELEASED rows are written by dispatch and
+/// pre-booking transactions; ADDED/ADJUSTED/IMPORT rows by hospital staff.
+enum BedMovementReason {
+  ADDED
+  ADJUSTED
+  RESERVED
+  RELEASED
+  IMPORT
 }
 
 enum AmbulanceStatus {
@@ -50,11 +114,24 @@ model User {
   hospitalId   String?  @map("hospital_id")
   patientId    String?  @unique @map("patient_id") @db.VarChar(20)
   createdAt    DateTime @default(now()) @map("created_at")
+  /// Optional account profile fields, edited from the account page.
+  fullName        String?  @map("full_name") @db.VarChar(100)
+  email           String?  @unique @db.VarChar(160)
+  /// Mobile number used as the SMS fallback when the hospital has no alert
+  /// phone of its own.
+  phone           String?  @db.VarChar(20)
+  emailVerifiedAt DateTime? @map("email_verified_at")
+  approvalStatus  ApprovalStatus @default(APPROVED) @map("approval_status")
+  approvedAt      DateTime? @map("approved_at")
+  approvedBy      String?   @map("approved_by") @db.VarChar(20)
+  rejectedReason  String?   @map("rejected_reason") @db.VarChar(300)
 
   hospital  Hospital?         @relation(fields: [hospitalId], references: [hospitalId], onDelete: Restrict, onUpdate: Cascade)
   patient   Patient?          @relation(fields: [patientId], references: [patientId], onDelete: Restrict, onUpdate: Cascade)
   raised    EmergencyRequest[] @relation("RaisedBy")
   campaigns Campaign[]        @relation("CampaignCreator")
+  bloodRequests BloodRequest[] @relation("BloodRequestCreator")
+  tokens    AuthToken[]
 
   @@index([hospitalId])
   @@map("users")
@@ -67,6 +144,20 @@ model Hospital {
   lon        Float
   totalBeds  Int    @map("total_beds")
   freeBeds   Int    @map("free_beds")
+  /// Where the hospital wants real incoming-patient alerts delivered. When no
+  /// alert email is set, the email addresses of the hospital's own staff
+  /// accounts are used instead.
+  alertEmail String? @map("alert_email") @db.VarChar(160)
+  alertPhone String? @map("alert_phone") @db.VarChar(20)
+  /// Channel policy: the lowest severity that still goes out on that channel.
+  /// CRITICAL > HIGH > MEDIUM > LOW. Voice calls are opt-in for CRITICAL only.
+  alertEmailMinSeverity Severity @default(LOW) @map("alert_email_min_severity")
+  alertSmsMinSeverity   Severity @default(HIGH) @map("alert_sms_min_severity")
+  alertVoiceEnabled     Boolean  @default(false) @map("alert_voice_enabled")
+  /// Quiet hours are local (Asia/Kolkata) clock hours: SMS below CRITICAL is
+  /// held back inside the window, email and voice still go out.
+  alertQuietStart Int? @map("alert_quiet_start")
+  alertQuietEnd   Int? @map("alert_quiet_end")
 
   bloodStock    BloodStock[]
   medicineStock MedicineStock[]
@@ -74,6 +165,14 @@ model Hospital {
   staff         User[]
   prebookings   Prebooking[]
   campaigns     Campaign[]
+  bloodRequests BloodRequest[]
+  bloodBankOutreach BloodBankOutreach[]
+  stockMovements StockMovement[]
+  auditLogs     AuditLog[]
+  beds          HospitalBed[]
+  bedMovements  BedMovement[]
+  alertDeliveries HospitalAlertDelivery[]
+  declinedOffers  RequestHospitalDecline[]
 
   @@map("hospital")
 }
@@ -82,6 +181,9 @@ model BloodStock {
   hospitalId String @map("hospital_id") @db.VarChar(20)
   bloodGroup String @map("blood_group") @db.VarChar(3)
   units      Int
+  /// Safety threshold set by the hospital; units at or below this raise a
+  /// low-stock alert. Defaults are applied when a row is first tracked.
+  minimum    Int   @default(0)
 
   hospital Hospital @relation(fields: [hospitalId], references: [hospitalId], onDelete: Cascade, onUpdate: Cascade)
 
@@ -94,6 +196,9 @@ model MedicineStock {
   hospitalId String @map("hospital_id") @db.VarChar(20)
   medicine   String @db.VarChar(80)
   units      Int
+  /// Safety threshold set by the hospital; units at or below this raise a
+  /// low-stock alert. Defaults to 10 units when a medicine is first tracked.
+  minimum    Int   @default(0)
 
   hospital Hospital @relation(fields: [hospitalId], references: [hospitalId], onDelete: Cascade, onUpdate: Cascade)
 
@@ -108,6 +213,14 @@ model Ambulance {
   lat         Float
   lon         Float
   status      AmbulanceStatus @default(AVAILABLE)
+  /// Inactive vehicles stay in the fleet list but never enter dispatch search.
+  active      Boolean         @default(true)
+  driverName     String? @map("driver_name") @db.VarChar(100)
+  driverPhone    String? @map("driver_phone") @db.VarChar(20)
+  paramedicName  String? @map("paramedic_name") @db.VarChar(100)
+  paramedicPhone String? @map("paramedic_phone") @db.VarChar(20)
+  /// Last position update reported by the crew device.
+  locationUpdatedAt DateTime? @map("location_updated_at")
 
   assignments Assignment[]
 
@@ -120,11 +233,22 @@ model Patient {
   name      String @db.VarChar(100)
   age       Int
   contact   String @db.VarChar(10)
+  /// Optional delivery details. `contact` is the SMS destination; email and
+  /// the two targeting fields are filled in by the patient after registering.
+  email     String? @db.VarChar(160)
+  city      String? @db.VarChar(80)
+  bloodGroup String? @map("blood_group") @db.VarChar(3)
+  notifyEmail Boolean @default(true) @map("notify_email")
+  notifySms   Boolean @default(true) @map("notify_sms")
+  notifyPush  Boolean @default(true) @map("notify_push")
 
   requests     EmergencyRequest[]
   accounts     User[]
   prebookings  Prebooking[]
   campaignReads CampaignRead[]
+  notifications Notification[]
+  pushSubscriptions PushSubscription[]
+  bloodResponses BloodRequestResponse[]
 
   @@map("patient")
 }
@@ -138,12 +262,20 @@ model EmergencyRequest {
   severity         Severity
   bloodGroupNeeded String?       @map("blood_group_needed") @db.VarChar(3)
   medicineNeeded   String?       @map("medicine_needed") @db.VarChar(80)
+  /// Preferred bed category for the receiving hospital.
+  bedTypeNeeded    BedType       @default(GENERAL) @map("bed_type_needed")
   status           RequestStatus @default(QUEUED)
   createdAt        DateTime      @default(now()) @map("created_at")
+  /// Clinical outcome of the most recent closure; cleared when a case is reopened.
+  outcome          CaseOutcome?
+  outcomeNotes     String?       @map("outcome_notes") @db.VarChar(300)
+  reopenedCount    Int           @default(0) @map("reopened_count")
 
   patient    Patient     @relation(fields: [patientId], references: [patientId], onDelete: Restrict, onUpdate: Cascade)
   dispatcher User        @relation("RaisedBy", fields: [raisedBy], references: [userId], onDelete: Restrict, onUpdate: Cascade)
-  assignment Assignment?
+  /// Every assignment episode for this case; only one may be open at a time.
+  assignments Assignment[]
+  events      CaseEvent[]
 
   @@index([status, severity, createdAt])
   @@index([patientId])
@@ -166,6 +298,30 @@ enum CampaignType {
   ORGAN_DONATION
 }
 
+/// Which patients a campaign is offered to. CITY and BLOOD_GROUP compare
+/// against the matching optional field on the patient record.
+enum CampaignAudience {
+  ALL
+  CITY
+  BLOOD_GROUP
+}
+
+enum NotificationChannel {
+  EMAIL
+  SMS
+  PUSH
+  /// Automated voice call, used for CRITICAL offers when the hospital opts in.
+  VOICE
+}
+
+/// SENT means the provider accepted the message. SKIPPED means it was never
+/// attempted (no address, no subscription, opt-out or no provider configured).
+enum NotificationStatus {
+  SENT
+  SKIPPED
+  FAILED
+}
+
 /// A patient's request to reserve a hospital bed in advance for a one-hour
 /// slot. Confirming reserves one free bed; the bed is released on discharge or
 /// when the hospital approves a cancellation request.
@@ -182,6 +338,8 @@ model Prebooking {
   admittedAt         DateTime?       @map("admitted_at")
   dischargedAt       DateTime?       @map("discharged_at")
   cancellationReason String?         @map("cancellation_reason") @db.VarChar(300)
+  /// Bed category reserved when this pre-booking is confirmed.
+  bedType            BedType         @default(GENERAL) @map("bed_type")
 
   patient  Patient  @relation(fields: [patientId], references: [patientId], onDelete: Restrict, onUpdate: Cascade)
   hospital Hospital @relation(fields: [hospitalId], references: [hospitalId], onDelete: Restrict, onUpdate: Cascade)
@@ -203,11 +361,19 @@ model Campaign {
   description String       @db.Text
   location    String       @db.VarChar(160)
   startsAt    DateTime     @map("starts_at")
+  /// Audience segmentation. ALL ignores audienceValue; CITY and BLOOD_GROUP
+  /// require it (city name or ABO/Rh group).
+  audience      CampaignAudience @default(ALL)
+  audienceValue String?          @map("audience_value") @db.VarChar(80)
+  /// Delivery channels attempted when the campaign is published. The in-app
+  /// feed always receives the campaign; these are the outbound channels.
+  channels      NotificationChannel[] @default([])
   createdAt   DateTime     @default(now()) @map("created_at")
 
   hospital Hospital?      @relation(fields: [hospitalId], references: [hospitalId], onDelete: SetNull, onUpdate: Cascade)
   creator  User           @relation("CampaignCreator", fields: [createdBy], references: [userId], onDelete: Restrict, onUpdate: Cascade)
   reads    CampaignRead[]
+  notifications Notification[]
 
   @@index([startsAt])
   @@index([type, startsAt])
@@ -227,9 +393,259 @@ model CampaignRead {
   @@map("campaign_read")
 }
 
+/// One delivery attempt per campaign, patient and channel, so the hospital can
+/// see what was sent, skipped and failed.
+model Notification {
+  notificationId String             @id @default(uuid()) @map("notification_id")
+  campaignId     String?            @map("campaign_id")
+  bloodRequestId String?            @map("blood_request_id")
+  patientId      String             @map("patient_id") @db.VarChar(20)
+  channel        NotificationChannel
+  status         NotificationStatus
+  /// Masked destination actually used, or null when the channel was skipped.
+  destination    String?            @db.VarChar(160)
+  provider       String             @db.VarChar(40)
+  /// Skip reason or provider error, truncated for the delivery report.
+  detail         String?            @db.Text
+  sentAt         DateTime?          @map("sent_at")
+  createdAt      DateTime           @default(now()) @map("created_at")
+
+  campaign Campaign? @relation(fields: [campaignId], references: [campaignId], onDelete: Cascade, onUpdate: Cascade)
+  bloodRequest BloodRequest? @relation(fields: [bloodRequestId], references: [bloodRequestId], onDelete: Cascade, onUpdate: Cascade)
+  patient  Patient  @relation(fields: [patientId], references: [patientId], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([campaignId, patientId, channel])
+  @@unique([bloodRequestId, patientId, channel])
+  @@index([campaignId, status])
+  @@index([bloodRequestId, status])
+  @@map("notification")
+}
+
+/// A blood bank the hospital can call or text when stock runs low. Coordinates
+/// drive the nearest-first order; the phone number is always shown so staff can
+/// call directly when SMS is not configured.
+model BloodBank {
+  bloodBankId        String   @id @default(uuid()) @map("blood_bank_id")
+  name               String   @db.VarChar(120)
+  phone              String   @db.VarChar(20)
+  address            String   @db.VarChar(200)
+  city               String   @db.VarChar(80)
+  lat                Float
+  lon                Float
+  notes              String?  @db.VarChar(300)
+  createdByHospitalId String? @map("created_by_hospital_id") @db.VarChar(20)
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  outreach BloodBankOutreach[]
+
+  @@index([city])
+  @@map("blood_bank")
+}
+
+/// One SMS request sent from a hospital to a blood bank.
+model BloodBankOutreach {
+  outreachId  String   @id @default(uuid()) @map("outreach_id")
+  hospitalId  String   @map("hospital_id") @db.VarChar(20)
+  bloodBankId String   @map("blood_bank_id")
+  bloodGroup  String   @map("blood_group") @db.VarChar(3)
+  unitsNeeded Int      @map("units_needed")
+  message     String   @db.Text
+  status      String   @db.VarChar(20)
+  provider    String   @db.VarChar(40)
+  detail      String?  @db.Text
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  hospital  Hospital  @relation(fields: [hospitalId], references: [hospitalId], onDelete: Cascade, onUpdate: Cascade)
+  bloodBank BloodBank @relation(fields: [bloodBankId], references: [bloodBankId], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([hospitalId, createdAt])
+  @@map("blood_bank_outreach")
+}
+
+enum BloodRequestStatus {
+  OPEN
+  CLOSED
+}
+
+enum DonorResponseStatus {
+  ON_MY_WAY
+  CANCELLED
+}
+
+/// A hospital-wide blood shortage alert. It goes to every registered patient,
+/// whatever their blood group, because any donor who can help may respond.
+model BloodRequest {
+  bloodRequestId String            @id @default(uuid()) @map("blood_request_id")
+  hospitalId     String            @map("hospital_id") @db.VarChar(20)
+  createdBy      String            @map("created_by") @db.VarChar(20)
+  bloodGroup     String            @map("blood_group") @db.VarChar(3)
+  unitsNeeded    Int               @map("units_needed")
+  note           String?           @db.VarChar(300)
+  status         BloodRequestStatus @default(OPEN)
+  channels       NotificationChannel[] @default([])
+  createdAt      DateTime          @default(now()) @map("created_at")
+  closedAt       DateTime?         @map("closed_at")
+
+  hospital Hospital @relation(fields: [hospitalId], references: [hospitalId], onDelete: Cascade, onUpdate: Cascade)
+  creator  User     @relation("BloodRequestCreator", fields: [createdBy], references: [userId], onDelete: Restrict, onUpdate: Cascade)
+  responses BloodRequestResponse[]
+  notifications Notification[]
+
+  @@index([hospitalId, status])
+  @@index([status, createdAt])
+  @@map("blood_request")
+}
+
+/// A patient's reply to a shortage alert. ON_MY_WAY is the donor heading to the
+/// hospital; CANCELLED keeps the record but tells the hospital not to expect them.
+model BloodRequestResponse {
+  bloodRequestId String              @map("blood_request_id")
+  patientId      String              @map("patient_id") @db.VarChar(20)
+  status         DonorResponseStatus @default(ON_MY_WAY)
+  note           String?             @db.VarChar(300)
+  respondedAt    DateTime            @default(now()) @map("responded_at")
+  updatedAt      DateTime            @updatedAt @map("updated_at")
+
+  bloodRequest BloodRequest @relation(fields: [bloodRequestId], references: [bloodRequestId], onDelete: Cascade, onUpdate: Cascade)
+  patient      Patient      @relation(fields: [patientId], references: [patientId], onDelete: Cascade, onUpdate: Cascade)
+
+  @@id([bloodRequestId, patientId])
+  @@index([patientId])
+  @@map("blood_request_response")
+}
+
+enum StockKind {
+  BLOOD
+  MEDICINE
+}
+
+enum StockMovementReason {
+  RESTOCK
+  USAGE
+  CORRECTION
+  IMPORT
+  REMOVAL
+}
+
+/// Append-only ledger of every stock count change. The current count lives on
+/// blood_stock / medicine_stock; this table keeps the before/after values, the
+/// reason and the staff member who made the change.
+model StockMovement {
+  movementId    String              @id @default(uuid()) @map("movement_id")
+  hospitalId    String              @map("hospital_id") @db.VarChar(20)
+  kind          StockKind
+  item          String              @db.VarChar(80)
+  previousUnits Int                 @map("previous_units")
+  newUnits      Int                 @map("new_units")
+  delta         Int
+  reason        StockMovementReason
+  note          String?             @db.VarChar(300)
+  actorUserId   String              @map("actor_user_id") @db.VarChar(20)
+  actorName     String              @map("actor_name") @db.VarChar(100)
+  createdAt     DateTime            @default(now()) @map("created_at")
+
+  hospital Hospital @relation(fields: [hospitalId], references: [hospitalId], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([hospitalId, createdAt])
+  @@index([hospitalId, item])
+  @@map("stock_movement")
+}
+
+/// Who changed what on a hospital's stock and bed dataset. Rows are never
+/// updated or deleted; the newest entries are shown in the audit panel.
+/// What prompted an alert attempt: the first offer, the pre-deadline reminder,
+/// or a staff-triggered resend. Distinguishing them keeps the history readable
+/// and stops a reminder from overwriting the first attempt's record.
+enum AlertKind {
+  ALERT
+  REMINDER
+  RESEND
+}
+
+/// One row per real incoming-patient alert attempt (email, SMS or voice), so
+/// every dispatch has a delivery record even though the send itself is
+/// asynchronous and never blocks the patient's call.
+model HospitalAlertDelivery {
+  alertId      String             @id @default(uuid()) @map("alert_id")
+  hospitalId   String             @map("hospital_id") @db.VarChar(20)
+  assignmentId String             @map("assignment_id")
+  requestId    String             @map("request_id") @db.VarChar(20)
+  channel      NotificationChannel
+  kind         AlertKind          @default(ALERT)
+  destination  String?            @db.VarChar(160)
+  provider     String             @db.VarChar(40)
+  status       NotificationStatus
+  detail       String?            @db.Text
+  /// How many times this exact destination was attempted for this kind.
+  attempt      Int                @default(1)
+  sentAt       DateTime?          @map("sent_at")
+  createdAt    DateTime           @default(now()) @map("created_at")
+
+  hospital   Hospital   @relation(fields: [hospitalId], references: [hospitalId], onDelete: Cascade, onUpdate: Cascade)
+  assignment Assignment @relation(fields: [assignmentId], references: [assignmentId], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([assignmentId, kind, channel, destination])
+  @@index([hospitalId, createdAt])
+  @@index([assignmentId])
+  @@map("hospital_alert_delivery")
+}
+
+/// A hospital that declined (or let expire) an offer for a specific call. The
+/// automatic dispatcher always excludes these, so a queued call can never be
+/// re-offered to the hospital that already said no.
+model RequestHospitalDecline {
+  declineId  String   @id @default(uuid()) @map("decline_id")
+  requestId  String   @map("request_id") @db.VarChar(20)
+  hospitalId String   @map("hospital_id") @db.VarChar(20)
+  /// DECLINED for an explicit refusal, EXPIRED when the offer timed out.
+  reason     String   @default("DECLINED") @db.VarChar(20)
+  note       String?  @db.VarChar(300)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  hospital Hospital @relation(fields: [hospitalId], references: [hospitalId], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([requestId, hospitalId])
+  @@index([requestId])
+  @@map("request_hospital_decline")
+}
+
+model AuditLog {
+  auditId     String   @id @default(uuid()) @map("audit_id")
+  hospitalId  String   @map("hospital_id") @db.VarChar(20)
+  actorUserId String   @map("actor_user_id") @db.VarChar(20)
+  actorName   String   @map("actor_name") @db.VarChar(100)
+  action      String   @db.VarChar(40)
+  entity      String   @db.VarChar(40)
+  detail      String   @db.Text
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  hospital Hospital @relation(fields: [hospitalId], references: [hospitalId], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([hospitalId, createdAt])
+  @@map("audit_log")
+}
+
+/// A browser Web Push subscription registered by a signed-in patient.
+model PushSubscription {
+  subscriptionId String   @id @default(uuid()) @map("subscription_id")
+  patientId      String   @map("patient_id") @db.VarChar(20)
+  endpoint       String   @unique @db.Text
+  p256dh         String   @db.Text
+  auth           String   @db.Text
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  patient Patient @relation(fields: [patientId], references: [patientId], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([patientId])
+  @@map("push_subscription")
+}
+
+/// One dispatch episode. A request can have several episodes only when a case
+/// is reassigned or reopened; the partial unique index
+/// assignment_one_open_per_request keeps at most one open episode.
 model Assignment {
   assignmentId   String    @id @default(uuid()) @map("assignment_id")
-  requestId      String    @unique @map("request_id") @db.VarChar(20)
+  requestId      String    @map("request_id") @db.VarChar(20)
   ambulanceId    String    @map("ambulance_id") @db.VarChar(20)
   hospitalId     String    @map("hospital_id") @db.VarChar(20)
   distanceKm     Decimal   @map("distance_km") @db.Decimal(6, 2)
@@ -237,13 +653,115 @@ model Assignment {
   partialFlag    Boolean   @default(false) @map("partial_flag")
   reason         String    @db.Text
   assignedAt     DateTime  @default(now()) @map("assigned_at")
+  /// The hospital's response to this dispatch offer.
+  hospitalDecision     HospitalDecision @default(PENDING) @map("hospital_decision")
+  hospitalDecidedAt    DateTime?        @map("hospital_decided_at")
+  hospitalDecisionNote String?          @map("hospital_decision_note") @db.VarChar(300)
+  /// Set when the crew reports the patient on board. Tracking switches from
+  /// TO_PATIENT to TO_HOSPITAL for the patient and receiving hospital.
+  pickupAt       DateTime? @map("pickup_at")
   closedAt       DateTime? @map("closed_at")
+  /// CLOSED for a completed case, REASSIGNED when a new episode replaced it.
+  closedReason   String?   @map("closed_reason") @db.VarChar(20)
+  /// The episode this one replaced, when created by a reassignment.
+  reassignedFromId String? @map("reassigned_from_id")
+  outcome        CaseOutcome?
+  outcomeNotes   String?   @map("outcome_notes") @db.VarChar(300)
+  /// The bed category this episode reserved, so closure returns the right pool.
+  bedType        BedType   @default(GENERAL) @map("bed_type")
+  /// When the offer times out if the hospital has not answered. Set by the
+  /// dispatch service; the offer sweeper releases the ambulance and bed after
+  /// this instant and re-offers the call to the next hospital.
+  offerExpiresAt  DateTime? @map("offer_expires_at")
+  /// Set once the pre-deadline reminder has been sent for this offer.
+  offerRemindedAt DateTime? @map("offer_reminded_at")
 
   request   EmergencyRequest @relation(fields: [requestId], references: [requestId], onDelete: Restrict, onUpdate: Cascade)
   ambulance Ambulance        @relation(fields: [ambulanceId], references: [ambulanceId], onDelete: Restrict, onUpdate: Cascade)
   hospital  Hospital         @relation(fields: [hospitalId], references: [hospitalId], onDelete: Restrict, onUpdate: Cascade)
+  alertDeliveries HospitalAlertDelivery[]
 
   @@index([hospitalId, closedAt])
   @@index([ambulanceId, closedAt])
+  @@index([requestId, closedAt])
   @@map("assignment")
+}
+
+/// Current capacity for one bed category at a hospital. The hospital row keeps
+/// the aggregate `total_beds`/`free_beds`; every write goes through the bed
+/// service so the aggregate always equals the sum of these rows.
+model HospitalBed {
+  hospitalId String   @map("hospital_id") @db.VarChar(20)
+  bedType    BedType  @map("bed_type")
+  totalBeds  Int      @map("total_beds")
+  freeBeds   Int      @map("free_beds")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  hospital Hospital @relation(fields: [hospitalId], references: [hospitalId], onDelete: Cascade, onUpdate: Cascade)
+
+  @@id([hospitalId, bedType])
+  @@index([hospitalId])
+  @@map("hospital_bed")
+}
+
+/// Append-only ledger of bed capacity and occupancy changes, including which
+/// request or pre-booking held the bed. Shown on the hospital's bed tracker.
+model BedMovement {
+  movementId    String            @id @default(uuid()) @map("movement_id")
+  hospitalId    String            @map("hospital_id") @db.VarChar(20)
+  bedType       BedType           @map("bed_type")
+  previousTotal Int               @map("previous_total")
+  newTotal      Int               @map("new_total")
+  previousFree  Int               @map("previous_free")
+  newFree       Int               @map("new_free")
+  deltaTotal    Int               @map("delta_total")
+  deltaFree     Int               @map("delta_free")
+  reason        BedMovementReason
+  requestId     String?           @map("request_id") @db.VarChar(20)
+  note          String?           @db.VarChar(300)
+  actorUserId   String?           @map("actor_user_id") @db.VarChar(20)
+  actorName     String            @map("actor_name") @db.VarChar(100)
+  createdAt     DateTime          @default(now()) @map("created_at")
+
+  hospital Hospital @relation(fields: [hospitalId], references: [hospitalId], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([hospitalId, createdAt])
+  @@index([hospitalId, bedType])
+  @@map("bed_movement")
+}
+
+/// Append-only case timeline: who did what, when, and the resulting status.
+/// The newest entries are the dispatcher's case activity audit trail.
+model CaseEvent {
+  eventId     String        @id @default(uuid()) @map("event_id")
+  requestId   String        @map("request_id") @db.VarChar(20)
+  actorUserId String?        @map("actor_user_id") @db.VarChar(20)
+  actorName   String        @map("actor_name") @db.VarChar(100)
+  type        CaseEventType
+  status      String        @db.VarChar(20)
+  message     String        @db.Text
+  createdAt   DateTime      @default(now()) @map("created_at")
+
+  request EmergencyRequest @relation(fields: [requestId], references: [requestId], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([requestId, createdAt])
+  @@index([createdAt])
+  @@map("case_event")
+}
+
+/// Single-use tokens for password reset and email verification. Only the
+/// SHA-256 hash is stored; the raw token exists in the link sent by email.
+model AuthToken {
+  tokenId   String           @id @default(uuid()) @map("token_id")
+  userId    String           @map("user_id") @db.VarChar(20)
+  purpose   AuthTokenPurpose
+  tokenHash String           @unique @map("token_hash") @db.VarChar(64)
+  expiresAt DateTime         @map("expires_at")
+  usedAt    DateTime?        @map("used_at")
+  createdAt DateTime         @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [userId], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([userId, purpose])
+  @@map("auth_token")
 }

@@ -5,8 +5,8 @@ let pool: Pool | null = null;
 
 /**
  * PostgreSQL access goes through this single pool.
- * Tables and constraints are created and migrated with Prisma; this pool is
- * only used for connectivity checks and raw SQL.
+ * Checkpoint 1 only needs connectivity; the eight Gate 2 tables and their
+ * constraints are created with Prisma in Checkpoint 2.
  */
 export function getPool(): Pool | null {
   if (!env.databaseUrl) return null;

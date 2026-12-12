@@ -1,6 +1,6 @@
 import { RequestStatus } from '@prisma/client';
 import { prisma } from '../db/prisma';
-import type { PatientEmergencyInput } from '../validation/patient';
+import type { PatientEmergencyInput, PatientProfileInput } from '../validation/patient';
 import { countUnreadCampaigns, listPatientCampaigns } from './campaignService';
 import { createEmergencyRequest } from './emergencyService';
 import { listPatientPrebookings, PortalError } from './prebookingService';
@@ -39,7 +39,9 @@ export async function listPatientRequests(patientId: string) {
     orderBy: { createdAt: 'desc' },
     take: 50,
     include: {
-      assignment: {
+      assignments: {
+        orderBy: { assignedAt: 'desc' },
+        take: 1,
         include: {
           hospital: { select: { name: true } },
           ambulance: { select: { regNo: true } },
@@ -57,9 +59,12 @@ export async function listPatientRequests(patientId: string) {
     medicineNeeded: row.medicineNeeded,
     lat: row.lat,
     lon: row.lon,
-    hospitalName: row.assignment?.hospital.name ?? null,
-    ambulanceRegNo: row.assignment?.ambulance.regNo ?? null,
-    assignmentId: row.assignment?.assignmentId ?? null,
+    hospitalName: row.assignments[0]?.hospital.name ?? null,
+    ambulanceRegNo: row.assignments[0]?.ambulance.regNo ?? null,
+    assignmentId: row.assignments[0]?.assignmentId ?? null,
+    hospitalDecision: row.assignments[0]?.hospitalDecision ?? null,
+    hospitalDecidedAt: row.assignments[0]?.hospitalDecidedAt?.toISOString() ?? null,
+    outcome: row.outcome,
   }));
 }
 
@@ -86,9 +91,11 @@ export async function createPatientRequest(
       severity: input.severity,
       bloodGroupNeeded: input.bloodGroupNeeded,
       medicineNeeded: input.medicineNeeded,
+      bedTypeNeeded: input.bedTypeNeeded,
     },
     userId,
     patientId,
+    patient.name,
   );
 
   return {
@@ -140,4 +147,64 @@ export async function buildPatientOverview(userId: string, patientId: string) {
     prebookings: prebookings.slice(0, 5),
     campaigns: campaigns.slice(0, 4),
   };
+}
+
+const deliverySelect = {
+  patientId: true,
+  name: true,
+  age: true,
+  contact: true,
+  email: true,
+  city: true,
+  bloodGroup: true,
+  notifyEmail: true,
+  notifySms: true,
+  notifyPush: true,
+} as const;
+
+function endpointHost(endpoint: string): string {
+  try {
+    return new URL(endpoint).host;
+  } catch {
+    return 'unknown';
+  }
+}
+
+/** Delivery details and channel preferences for the signed-in patient. */
+export async function getPatientDeliveryProfile(patientId: string) {
+  const patient = await prisma.patient.findUnique({
+    where: { patientId },
+    select: {
+      ...deliverySelect,
+      pushSubscriptions: {
+        select: { subscriptionId: true, endpoint: true, createdAt: true },
+        orderBy: { createdAt: 'desc' },
+      },
+    },
+  });
+  if (!patient) {
+    throw new PortalError('PATIENT_NOT_FOUND', 404, 'This patient record no longer exists.');
+  }
+
+  const { pushSubscriptions, ...profile } = patient;
+  return {
+    profile,
+    pushDevices: pushSubscriptions.map((subscription) => ({
+      subscriptionId: subscription.subscriptionId,
+      endpointHost: endpointHost(subscription.endpoint),
+      createdAt: subscription.createdAt.toISOString(),
+    })),
+  };
+}
+
+export async function updatePatientDeliveryProfile(
+  patientId: string,
+  patch: Partial<PatientProfileInput>,
+) {
+  const patient = await prisma.patient.update({
+    where: { patientId },
+    data: patch,
+    select: deliverySelect,
+  });
+  return { profile: patient };
 }

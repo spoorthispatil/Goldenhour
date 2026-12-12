@@ -1,4 +1,4 @@
--- GoldenHour - integrity constraints that Prisma's schema language
+-- GoldenHour - Gate 2 integrity constraints that Prisma's schema language
 -- cannot express. Column names are quoted because Prisma maps them to snake_case.
 
 -- ---------------------------------------------------------------- USERS

@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
-import { Prisma, RequestStatus, Severity } from '@prisma/client';
+import { CaseEventType, Prisma, RequestStatus, Severity } from '@prisma/client';
 import { prisma } from '../db/prisma';
 import type { ValidatedEmergencyInput } from '../validation/emergency';
 import { areaLabel } from './dashboardService';
 import { rankRequests } from './priorityQueue';
+import { recordCaseEvent } from './caseService';
 
 /**
  * Request IDs are sequential per calendar year (REQ-2026-0001).
@@ -40,6 +41,7 @@ export interface CreatedEmergency {
   createdAt: string;
   bloodGroupNeeded: string | null;
   medicineNeeded: string | null;
+  bedTypeNeeded: string;
   location: { lat: number; lon: number; label: string };
   patient: {
     patientId: string;
@@ -52,12 +54,14 @@ export interface CreatedEmergency {
 }
 
 /**
- * The patient row and its request are written in a single transaction, so a failure leaves neither behind.
+ * Engine 1 (Data & Integrity): the patient row and its request are written in a
+ * single transaction, so a failure leaves neither behind.
  */
 export async function createEmergencyRequest(
   input: ValidatedEmergencyInput,
   raisedBy: string,
   existingPatientId?: string,
+  actorName = 'System',
 ): Promise<CreatedEmergency> {
   const created = await prisma.$transaction(async (tx) => {
     const requestId = await nextRequestId(tx);
@@ -83,9 +87,18 @@ export async function createEmergencyRequest(
         severity: input.severity,
         bloodGroupNeeded: input.bloodGroupNeeded,
         medicineNeeded: input.medicineNeeded,
+        bedTypeNeeded: input.bedTypeNeeded,
         status: RequestStatus.QUEUED,
       },
       include: { patient: true },
+    });
+
+    await recordCaseEvent(tx, {
+      requestId,
+      actor: { userId: raisedBy, name: actorName },
+      type: CaseEventType.CREATED,
+      status: RequestStatus.QUEUED,
+      message: `Emergency queued from ${areaLabel(input.lat, input.lon)} with ${input.severity} severity.`,
     });
 
     return request;
@@ -107,6 +120,7 @@ export async function createEmergencyRequest(
     severity: created.severity,
     createdAt: created.createdAt.toISOString(),
     bloodGroupNeeded: created.bloodGroupNeeded,
+    bedTypeNeeded: created.bedTypeNeeded,
     medicineNeeded: created.medicineNeeded,
     location: {
       lat: created.lat,
@@ -136,7 +150,14 @@ export async function listEmergencyRequests(filters: {
     where,
     orderBy: [{ severity: 'asc' }, { createdAt: 'asc' }],
     take: filters.limit,
-    include: { patient: true, assignment: { select: { assignmentId: true } } },
+    include: {
+      patient: true,
+      assignments: {
+        where: { closedAt: null },
+        select: { assignmentId: true },
+        take: 1,
+      },
+    },
   });
 
   return rows.map((row) => ({
@@ -161,6 +182,9 @@ export async function listEmergencyRequests(filters: {
       age: row.patient.age,
       contact: row.patient.contact,
     },
-    assignmentId: row.assignment?.assignmentId ?? null,
+    assignmentId: row.assignments[0]?.assignmentId ?? null,
+    outcome: row.outcome,
+    outcomeNotes: row.outcomeNotes,
+    reopenedCount: row.reopenedCount,
   }));
 }

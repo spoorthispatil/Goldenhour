@@ -35,6 +35,7 @@ function binaryDir() {
     '@embedded-postgres/linux-arm64',
     '@embedded-postgres/darwin-x64',
     '@embedded-postgres/darwin-arm64',
+    '@embedded-postgres/windows-x64',
   ];
   for (const name of packages) {
     try {
@@ -49,7 +50,11 @@ function binaryDir() {
   );
 }
 
-const bin = (name) => path.join(binaryDir(), name);
+const EXE = process.platform === 'win32' ? '.exe' : '';
+const bin = (name) => path.join(binaryDir(), name + EXE);
+
+// Unix-domain sockets (-k) are not available on Windows; use TCP only there.
+const SOCKET_ARGS = process.platform === 'win32' ? '' : '-k /tmp ';
 
 function run(command, args, options = {}) {
   return execFileSync(command, args, { stdio: 'inherit', ...options });
@@ -114,7 +119,7 @@ async function main() {
         '-l',
         LOG_FILE,
         '-o',
-        `-p ${PORT} -k /tmp -c listen_addresses=127.0.0.1`,
+        `-p ${PORT} ${SOCKET_ARGS}-c listen_addresses=127.0.0.1`,
         '-w',
         'start',
       ]);

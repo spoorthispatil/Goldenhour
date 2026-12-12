@@ -1,6 +1,6 @@
 /**
  * Prints the live PostgreSQL structure and a few sample queries.
- * Run with `npm run db:report`.
+ * Used to demonstrate Checkpoint 2: `npm run db:report`.
  */
 import { Client } from 'pg';
 import { env } from '../src/config/env';
@@ -34,7 +34,7 @@ async function main(): Promise<void> {
   console.log(version.rows[0]?.version);
   console.log(`database: ${size.rows[0]?.name}  size: ${size.rows[0]?.size}`);
 
-  heading('2. CORE TABLES AND ROW COUNTS');
+  heading('2. CORE TABLES (Gate 2) AND ROW COUNTS');
   const counts = await client.query<{ table: string }>(`
     SELECT c.relname AS table
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -56,7 +56,7 @@ async function main(): Promise<void> {
   );
   console.log(
     missing.length === 0
-      ? `All 8 core tables exist.`
+      ? `All 8 Gate 2 tables exist.`
       : `MISSING TABLES: ${missing.join(', ')}`,
   );
 
@@ -157,7 +157,7 @@ async function main(): Promise<void> {
     ORDER BY a.assigned_at DESC`);
   console.table(assignments.rows);
 
-  heading('9. LIVE CONSTRAINT CHECK - a dispatcher with a hospital is rejected');
+  heading('9. LIVE CONSTRAINT DEMO - a dispatcher with a hospital is rejected');
   try {
     await client.query(
       `INSERT INTO users (user_id, username, password_hash, role, hospital_id)
@@ -168,7 +168,7 @@ async function main(): Promise<void> {
     console.log(`Rejected as expected: ${(error as Error).message}`);
   }
 
-  heading('10. LIVE CONSTRAINT CHECK - a 9-digit contact is rejected');
+  heading('10. LIVE CONSTRAINT DEMO - a 9-digit contact is rejected');
   try {
     await client.query(
       `INSERT INTO patient (patient_id, name, age, contact)
@@ -179,7 +179,7 @@ async function main(): Promise<void> {
     console.log(`Rejected as expected: ${(error as Error).message}`);
   }
 
-  heading('11. LIVE CONSTRAINT CHECK - one ambulance cannot hold two open assignments');
+  heading('11. LIVE CONSTRAINT DEMO - one ambulance cannot hold two open assignments');
   try {
     await client.query('BEGIN');
     await client.query(
@@ -196,7 +196,7 @@ async function main(): Promise<void> {
     await client.query('ROLLBACK');
   }
 
-  heading('12. LIVE CONSTRAINT CHECK - free beds above total beds is rejected');
+  heading('12. LIVE CONSTRAINT DEMO - free beds above total beds is rejected');
   try {
     await client.query(
       `UPDATE hospital SET free_beds = total_beds + 1 WHERE hospital_id = 'HOSP-01'`,
